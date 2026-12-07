@@ -367,3 +367,260 @@ def render_stats(snap: dict) -> str:
       <div class="stat"><div class="k">Active sessions</div><div class="v">{sessions}</div></div>
       <div class="stat"><div class="k">Highest epoch</div><div class="v">{max_epoch}<small>· {consumed} consumed</small></div></div>
     </div>"""
+
+
+# --------------------------------------------------------------------------- #
+# UI
+# --------------------------------------------------------------------------- #
+
+ui.add_head_html(
+    '<link rel="preconnect" href="https://fonts.googleapis.com">'
+    '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">'
+)
+ui.add_css(CSS)
+
+with ui.column().classes("app w-full"):
+    # ---- header ----
+    ui.html(
+        """
+    <div class="hdr">
+      <div class="brand">
+        <div class="logo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#35e0c0" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="10" width="16" height="10" rx="2.5"/>
+            <path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+            <circle cx="12" cy="15" r="1.4" fill="#35e0c0" stroke="none"/>
+          </svg>
+        </div>
+        <div>
+          <h1>SealedAsyncInvite</h1>
+          <p>Asynchronous, sealed, single-use invitations with device-epoch recovery</p>
+        </div>
+      </div>
+      <div class="live"><span class="pulse"></span> simulation live</div>
+    </div>"""
+    )
+
+    stats_el = ui.html(render_stats(engine.snapshot()))
+
+    with ui.row().classes("main w-full").style("flex-wrap:nowrap"):
+        # ---------------- controls ----------------
+        with ui.column().classes("controls").style("width:340px;flex:0 0 340px"):
+            # add peer
+            with ui.column().classes("ctl-group w-full").style("gap:8px"):
+                ui.html('<div class="ctl-title"><span class="n">1</span>Identity</div>')
+                with ui.row().classes("w-full").style("gap:8px;flex-wrap:nowrap"):
+                    new_peer = (
+                        ui.input(placeholder="peer name")
+                        .props("dark dense outlined")
+                        .classes("flex-1")
+                    )
+                    ui.button("Add", on_click=lambda: add_peer()).classes("btn btn-ghost")
+
+            # create invite
+            with ui.column().classes("ctl-group w-full").style("gap:8px"):
+                ui.html('<div class="ctl-title"><span class="n">2</span>Create invitation</div>')
+                inviter_sel = ui.select([], label="Inviter").props("dark dense outlined").classes("w-full")
+                invitee_sel = ui.select([], label="Invitee").props("dark dense outlined").classes("w-full")
+                ttl_in = (
+                    ui.number(label="TTL (seconds)", value=int(DEFAULT_INVITE_TTL), min=5, max=3600, step=5)
+                    .props("dark dense outlined")
+                    .classes("w-full")
+                )
+                ui.button("Seal & send invite", on_click=lambda: do_create_invite()).classes(
+                    "btn btn-primary w-full"
+                )
+
+            # accept
+            with ui.column().classes("ctl-group w-full").style("gap:8px"):
+                ui.html('<div class="ctl-title"><span class="n">3</span>Accept invitation</div>')
+                accept_sel = ui.select([], label="Open invitation").props("dark dense outlined").classes("w-full")
+                ui.button("Consume & prove", on_click=lambda: do_accept()).classes(
+                    "btn btn-primary w-full"
+                )
+
+            # recover
+            with ui.column().classes("ctl-group w-full").style("gap:8px"):
+                ui.html('<div class="ctl-title"><span class="n">4</span>Device recovery</div>')
+                recover_sel = ui.select([], label="Peer").props("dark dense outlined").classes("w-full")
+                ui.button("Revoke device · epoch +1", on_click=lambda: do_recover()).classes(
+                    "btn btn-warn w-full"
+                )
+
+            # network
+            with ui.column().classes("ctl-group w-full").style("gap:10px"):
+                ui.html('<div class="ctl-title"><span class="n">5</span>Network</div>')
+                delay_s = ui.slider(min=0, max=3, step=0.1, value=0).props("dark label").classes("w-full")
+                ui.html('<div style="font-size:10.5px;color:#5d6478;margin-top:-8px">max delay</div>')
+                reorder_s = ui.slider(min=0, max=3, step=0.1, value=0).props("dark label").classes("w-full")
+                ui.html('<div style="font-size:10.5px;color:#5d6478;margin-top:-8px">reorder window</div>')
+                drop_s = ui.slider(min=0, max=1, step=0.05, value=0).props("dark label").classes("w-full")
+                ui.html('<div style="font-size:10.5px;color:#5d6478;margin-top:-8px">drop rate</div>')
+                with ui.row().classes("w-full").style("gap:8px;flex-wrap:nowrap"):
+                    ui.button("Apply", on_click=lambda: apply_chaos()).classes("btn btn-ghost flex-1")
+                    ui.button("Chaos burst", on_click=lambda: chaos_burst()).classes("btn btn-danger flex-1")
+                with ui.row().classes("w-full").style("gap:8px;flex-wrap:nowrap"):
+                    ui.button("Deliver all", on_click=lambda: deliver_all()).classes("btn btn-primary flex-1")
+                    ui.button("Run demo", on_click=lambda: run_demo()).classes("btn btn-ghost flex-1")
+
+        # ---------------- stage ----------------
+        with ui.column().classes("stage").style("flex:1 1 auto;min-width:0;width:100%;align-items:stretch"):
+            with ui.column().classes("w-full").style("gap:8px;width:100%;align-items:stretch"):
+                ui.html(
+                    '<div class="section-h"><h2>Peer state</h2>'
+                    '<span class="hint">highest epoch + device key seen per identity</span></div>'
+                )
+                peers_el = ui.html(render_peers(engine.snapshot()))
+            feed_el = ui.html(render_feed(engine.snapshot()))
+
+    ui.html(
+        """
+    <div class="rules">
+      <div class="rule"><b>IK</b> long-term, never compromised</div>
+      <div class="rule"><b>DK + epoch</b> disposable, versioned</div>
+      <div class="rule"><b>Invite</b> bound · expiring · single-use</div>
+      <div class="rule"><b>Proof</b> higher epoch supersedes</div>
+      <div class="rule"><b>Recovery</b> revocation → epoch +1</div>
+      <div class="rule"><b>Grace</b> bounded inconsistency</div>
+    </div>"""
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Actions
+# --------------------------------------------------------------------------- #
+
+
+def refresh() -> None:
+    snap = engine.snapshot()
+    stats_el.set_content(render_stats(snap))
+    peers_el.set_content(render_peers(snap))
+    feed_el.set_content(render_feed(snap))
+    refresh_controls(snap)
+
+
+def refresh_controls(snap: dict | None = None) -> None:
+    snap = snap or engine.snapshot()
+    names = [p["name"] for p in snap["peers"]]
+    inviter_sel.set_options(names, value=inviter_sel.value if inviter_sel.value in names else (names[0] if names else None))
+    invitee_sel.set_options(names, value=invitee_sel.value if invitee_sel.value in names else (names[1] if len(names) > 1 else None))
+    recover_sel.set_options(names, value=recover_sel.value if recover_sel.value in names else (names[0] if names else None))
+
+    open_invites = {}
+    for p in snap["peers"]:
+        for i in p["incoming"]:
+            if i["status"] == "open":
+                label = f'{p["name"]} ← {i["inviter"]} · {i["invite_id"][-6:]}'
+                open_invites[label] = (p["name"], i["invite_id"])
+    accept_sel.set_options(list(open_invites.keys()), value=accept_sel.value if accept_sel.value in open_invites else (list(open_invites)[0] if open_invites else None))
+    accept_sel._open_invites = open_invites  # type: ignore[attr-defined]
+
+
+def add_peer() -> None:
+    name = (new_peer.value or "").strip().lower()
+    if not name:
+        ui.notify("Enter a peer name", type="warning")
+        return
+    if name in engine.peers:
+        ui.notify(f"{name} already exists", type="warning")
+        return
+    engine.add_peer(name)
+    # let the newcomer learn everyone and be learned
+    for other in engine.peers.values():
+        if other.name != name:
+            other.learn_peer(engine.peers[name].device_cert)
+            engine.peers[name].learn_peer(other.device_cert)
+    new_peer.value = ""
+    refresh()
+    ui.notify(f"Identity {name} created", type="positive")
+
+
+def do_create_invite() -> None:
+    a, b = inviter_sel.value, invitee_sel.value
+    if not a or not b:
+        ui.notify("Pick an inviter and an invitee", type="warning")
+        return
+    if a == b:
+        ui.notify("Inviter and invitee must differ", type="warning")
+        return
+    try:
+        engine.create_invite(a, b, ttl=float(ttl_in.value or DEFAULT_INVITE_TTL))
+    except Exception as exc:
+        ui.notify(str(exc), type="negative")
+        return
+    refresh()
+    ui.notify(f"Invitation sealed to {b}", type="positive")
+
+
+def do_accept() -> None:
+    mapping = getattr(accept_sel, "_open_invites", {})
+    choice = accept_sel.value
+    if not choice or choice not in mapping:
+        ui.notify("No open invitation selected", type="warning")
+        return
+    peer_name, invite_id = mapping[choice]
+    try:
+        engine.accept_invite(peer_name, invite_id)
+    except Exception as exc:
+        ui.notify(str(exc), type="negative")
+        return
+    refresh()
+    ui.notify("Consumption proof sent", type="positive")
+
+
+def do_recover() -> None:
+    name = recover_sel.value
+    if not name:
+        ui.notify("Pick a peer", type="warning")
+        return
+    engine.recover(name)
+    refresh()
+    ui.notify(f"{name} recovered · epoch advanced", type="positive")
+
+
+def apply_chaos() -> None:
+    engine.set_chaos(float(delay_s.value), float(reorder_s.value), float(drop_s.value))
+    refresh()
+    ui.notify("Network conditions applied", type="info")
+
+
+def chaos_burst() -> None:
+    delay_s.value = 1.4
+    reorder_s.value = 2.4
+    drop_s.value = 0.1
+    engine.set_chaos(1.4, 2.4, 0.1)
+    refresh()
+    ui.notify("Chaos burst: delay + reorder + 10% loss", type="warning")
+
+
+def deliver_all() -> None:
+    results = engine.deliver_all()
+    refresh()
+    ok = sum(1 for r in results if r["ok"])
+    ui.notify(f"Delivered {len(results)} messages · {ok} accepted", type="positive")
+
+
+def run_demo() -> None:
+    names = list(engine.peers)
+    if len(names) < 2:
+        ui.notify("Need at least two peers", type="warning")
+        return
+    a, b = names[0], names[1]
+    inv = engine.create_invite(a, b)
+    engine.deliver_all()
+    engine.accept_invite(b, inv.invite_id)
+    engine.deliver_all()
+    engine.recover(b)
+    engine.deliver_all()
+    refresh()
+    ui.notify(f"Demo: {a} → {b} invite, accept, then {b} recovery", type="positive")
+
+
+# live refresh for countdowns / grace bars
+ui.timer(0.8, lambda: refresh())
+
+refresh_controls()
+
+if __name__ in {"__main__", "__mp_main__"}:
+    ui.run(host="0.0.0.0", port=8081, title="SealedAsyncInvite", reload=False, show=False)
